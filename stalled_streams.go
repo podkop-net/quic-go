@@ -22,13 +22,16 @@ import (
 // read yet is counted, and while that is more than the connection's window (what the connection
 // would hold at most otherwise), the streams unread longest are cut: STOP_SENDING, their data let
 // go. Only streams unread for stalledStreamIdle at least: the relay of a slow device reads its
-// stream only when the device's socket has room again, and a download at 256 KB/s went 5-6 s
-// without a read on the stand (lab/runs/2026-12-05-hy2fc), so 10 s keeps such streams; the others
-// are not blocked while a stalled stream waits out its time. A server sees an ordinary MAX_DATA and
-// STOP_SENDING (a client sends one on every close).
+// stream only when the device's socket has room again, about every 1.1-1.3 MB divided by the
+// device's rate (half of the router's send buffer towards it). On an OpenWrt VM with the TCP
+// settings of a Filogic router (lab/runs/2026-12-05-hy2fc/s6m-512-g1) a device reading at 64 KB/s
+// went 20 s without a read, one on a Wi-Fi-like link of 1 Mbit/s 12.6 s, one at 256 KB/s 4 s; 30 s
+// keeps devices down to about 45 KB/s. The others are not blocked while a stalled stream waits out
+// its time: what it costs is memory, the windows of streams paused less than that ago. A server
+// sees an ordinary MAX_DATA and STOP_SENDING (a client sends one on every close).
 
 // stalledStreamIdle: a stream may be cut once its application has not read it for this long.
-var stalledStreamIdle = 10 * time.Second
+var stalledStreamIdle = 30 * time.Second
 
 type stalledStreams struct {
 	mutex sync.Mutex
