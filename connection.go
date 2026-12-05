@@ -145,6 +145,7 @@ type Conn struct {
 	pathManagerOutgoing atomic.Pointer[pathManagerOutgoing]
 
 	streamsMap      *streamsMap
+	stalled         *stalledStreams // podkop-engine (stalled_streams.go), client connections only
 	connIDManager   *connIDManager
 	connIDGenerator *connIDGenerator
 
@@ -548,6 +549,7 @@ func (c *Conn) preSetup() {
 		c.rttStats,
 		c.logger,
 	)
+	c.setupStalledStreams()
 	c.earlyConnReadyChan = make(chan struct{})
 	c.streamsMap = newStreamsMap(
 		c.ctx,

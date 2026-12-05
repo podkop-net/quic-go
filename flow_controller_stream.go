@@ -97,7 +97,20 @@ func (c *streamFlowController) UpdateHighestReceived(offset protocol.ByteCount, 
 			ErrorMessage: fmt.Sprintf("received %d bytes on stream %d, allowed %d bytes", offset, c.streamID, c.receiveWindow),
 		}
 	}
-	return c.connection.IncrementHighestReceived(increment, now)
+	if err := c.connection.IncrementHighestReceived(increment, now); err != nil {
+		return err
+	}
+	if c.connection.relay {
+		c.connection.arrived(increment)
+	}
+	return nil
+}
+
+// unread is how many bytes arrived and were not read yet.
+func (c *streamFlowController) unread() protocol.ByteCount {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.highestReceived - c.bytesRead
 }
 
 func (c *streamFlowController) AddBytesRead(n protocol.ByteCount) (hasStreamWindowUpdate, hasConnWindowUpdate bool) {
@@ -105,6 +118,11 @@ func (c *streamFlowController) AddBytesRead(n protocol.ByteCount) (hasStreamWind
 	c.addBytesRead(n)
 	hasStreamWindowUpdate = c.shouldQueueWindowUpdate()
 	c.mutex.Unlock()
+	if c.connection.relay {
+		// credited to the connection when it arrived
+		c.connection.consumed(n)
+		return hasStreamWindowUpdate, false
+	}
 	hasConnWindowUpdate = c.connection.AddBytesRead(n)
 	return
 }
@@ -114,7 +132,9 @@ func (c *streamFlowController) Abandon() {
 	unread := c.highestReceived - c.bytesRead
 	c.bytesRead = c.highestReceived
 	c.mutex.Unlock()
-	if unread > 0 {
+	if unread > 0 && c.connection.relay {
+		c.connection.consumed(unread)
+	} else if unread > 0 {
 		c.connection.AddBytesRead(unread)
 	}
 }

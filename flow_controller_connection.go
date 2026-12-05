@@ -14,6 +14,12 @@ import (
 type connectionFlowController struct {
 	receiveFlowController
 
+	// podkop-engine (stalled_streams.go): on a relaying connection the credit follows the data as
+	// it arrives; unread is what arrived on its streams and was not read, or given up, yet
+	relay        bool
+	unread       protocol.ByteCount
+	onOverBudget func()
+
 	// Protects send-side state, which TryWriteAll can access from application goroutines.
 	sendMutex     sync.Mutex
 	bytesSent     protocol.ByteCount
@@ -60,6 +66,34 @@ func (c *connectionFlowController) IncrementHighestReceived(increment protocol.B
 		}
 	}
 	return nil
+}
+
+// arrived gives the credit for n bytes that arrived on a stream of a relaying connection and counts
+// them unread; while more is unread than the connection's window, it calls onOverBudget.
+func (c *connectionFlowController) arrived(n protocol.ByteCount) {
+	c.mutex.Lock()
+	c.addBytesRead(n)
+	c.unread += n
+	over := c.unread > c.receiveWindowSize
+	c.mutex.Unlock()
+	if over {
+		c.onOverBudget()
+	}
+}
+
+// consumed counts n bytes of a relaying connection read, or given up with their stream.
+func (c *connectionFlowController) consumed(n protocol.ByteCount) {
+	c.mutex.Lock()
+	c.unread -= n
+	c.mutex.Unlock()
+}
+
+// overBudget tells whether more is unread than the connection's window: what the connection would
+// hold at most if its credit followed the reads.
+func (c *connectionFlowController) overBudget() bool {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.unread > c.receiveWindowSize
 }
 
 func (c *connectionFlowController) AddBytesRead(n protocol.ByteCount) (hasWindowUpdate bool) {

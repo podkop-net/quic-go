@@ -43,6 +43,7 @@ type ReceiveStream struct {
 	closeForShutdownErr error
 
 	readPos      protocol.ByteCount
+	lastRead     monotime.Time // when the application last read, or the stream was opened (stalled_streams.go)
 	reliableSize protocol.ByteCount
 
 	readChan chan struct{}
@@ -70,7 +71,30 @@ func newReceiveStream(
 		readChan:       make(chan struct{}, 1),
 		readOnce:       make(chan struct{}, 1),
 		finalOffset:    protocol.MaxByteCount,
+		lastRead:       monotime.Now(),
 	}
+}
+
+// unreadSince is how many bytes wait unread, and since when the application has not read (or since
+// the stream was opened); nothing waits on a stream whose reading is cancelled (stalled_streams.go).
+// The lock of the stream also guards what the flow controller has received.
+func (s *ReceiveStream) unreadSince() (protocol.ByteCount, monotime.Time) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.cancelledLocally || s.cancelledRemotely {
+		return 0, s.lastRead
+	}
+	return s.flowController.unread(), s.lastRead
+}
+
+// cut cancels the reading of a stream nobody reads and gives up its data at once: it was let go with
+// the cancel, and counting it so only when the peer's RESET_STREAM comes, a round trip later, would
+// let the next check cut one stream more than needed (stalled_streams.go).
+func (s *ReceiveStream) cut() {
+	s.CancelRead(0)
+	s.mutex.Lock()
+	s.flowController.Abandon()
+	s.mutex.Unlock()
 }
 
 // StreamID returns the stream ID.
@@ -240,6 +264,9 @@ func (s *ReceiveStream) readImpl(p []byte) (hasStreamWindowUpdate bool, hasConnW
 		s.readPosInFrame += m
 		s.readPos += protocol.ByteCount(m)
 		bytesRead += m
+		if m > 0 {
+			s.lastRead = monotime.Now()
+		}
 
 		if s.isRemoteCancellationEffective() {
 			s.flowController.Abandon()
@@ -420,6 +447,10 @@ func (s *ReceiveStream) cancelReadImpl(errorCode qerr.StreamErrorCode) (queuedNe
 		return false
 	}
 	s.cancelledLocally = true
+	// podkop-engine: what is buffered can no longer be read (frames that arrive from now on are
+	// dropped too): let it go now, not when the application drops the stream, which a relay
+	// blocked on its other end may not do for long
+	s.frameQueue = newFrameSorter()
 	if s.errorRead || s.cancelledRemotely {
 		return false
 	}
